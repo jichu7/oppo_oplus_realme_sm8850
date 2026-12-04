@@ -31,7 +31,7 @@ on:
         description: '强制内核版本后缀(留空=自动; 刷第三方ROM时必填, 取目标ROM内核 uname -r 里 6.12.81- 之后的部分, 例如 -android16-6-gf4c1a270b7b0-4k)'
         required: false
         type: string
-        default: ''
+        default: '-android16-6-gf4c1a270b7b0-4k'
       susfs_enable:
         description: '是否开启susfs(用于增强隐藏环境挂载功能; 可能轻微增加耗电，上游更新导致不稳定时或不需要可关闭)'
         required: true
@@ -815,6 +815,43 @@ jobs:
           echo "# CONFIG_UBSAN_TRAP is not set" >> ./common/arch/arm64/configs/gki_defconfig
           echo "# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set" >> ./common/arch/arm64/configs/gki_defconfig
           echo "CONFIG_PANIC_TIMEOUT=5" >> ./common/arch/arm64/configs/gki_defconfig
+      - name: 对齐 crDroid GKI 配置项
+        run: |
+          echo "正在补齐 crDroid 内核启用的 GKI 选项…"
+          cd kernel_workspace
+          for opt in \
+            CONFIG_GKI_DYNAMIC_TASK_STRUCT_SIZE=y \
+            CONFIG_GKI_HACKS_TO_FIX=y \
+            CONFIG_GKI_HIDDEN_CRYPTO_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_DMA_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_DRM_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_ETHERNET_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_GPIO_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_GPU_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_HYPERVISOR_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_IRQ_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_MCP251XFD_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_MEDIA_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_MMC_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_MM_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_MTK_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_NET_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_PHY_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_QCOM_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_REGMAP_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_RPMSG_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_SND_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_SND_SOC_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_SOC_BUS_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_UFS_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_USB_CONFIGS=y \
+            CONFIG_GKI_HIDDEN_VIRTUAL_CONFIGS=y \
+            CONFIG_GKI_LEGACY_WEXT_ALLCONFIG=y \
+            CONFIG_GKI_NET_XFRM_HACKS=y \
+            CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX=1280 ; do
+            grep -qxF "$opt" ./common/arch/arm64/configs/gki_defconfig || echo "$opt" >> ./common/arch/arm64/configs/gki_defconfig
+          done
+          echo "GKI 选项对齐完成"
 
       - name: 构建内核
         run: |
@@ -936,6 +973,14 @@ jobs:
           echo "--- 编译后环境文件时间戳: ---"
           LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile
           echo "内核编译完成！"
+          if [[ -n "${{ github.event.inputs.localversion }}" ]]; then
+            REL=$(make -s LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="clang" LD="ld.lld" OBJCOPY="llvm-objcopy" O=out kernelrelease)
+            echo "校验内核版本串: $REL"
+            case "$REL" in
+              *"${{ github.event.inputs.localversion }}"*) echo "内核版本串与目标一致" ;;
+              *) echo "::error::内核版本串 $REL 与目标 ${{ github.event.inputs.localversion }} 不一致，中止以免刷入后无法开机"; exit 1 ;;
+            esac
+          fi
           if [[ "${{ github.event.inputs.ccache_debug }}" == "true" ]]; then
             echo "正在打包ccache日志及调试信息..."
             cd ..
