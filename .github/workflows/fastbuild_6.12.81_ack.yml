@@ -554,8 +554,36 @@ jobs:
           cp ./$GITHUB_ACTOR/zram_patch/001-lz4.patch ./common/
           cp ./$GITHUB_ACTOR/zram_patch/002-zstd.patch ./common/
           cd ./common
+          # 6.12.81(纯 ACK) 上有三处"无害失配", 已逐项核对目标树源码确认为 no-op:
+          # 1) fs/f2fs/Makefile + fs/f2fs/compress.c: 补丁要删的是 OPPO 私有的 lz4armv8
+          #    加速代码引用, 纯 ACK 树上根本没有这些行 -> 无需删除
+          # 2) lib/zstd/common/portability_macros.h hunk#3: 想把 DYNAMIC_BMI2 的 GCC 门槛
+          #    改成 __GNUC__ >= 11, ACK 6.12.81 里本来就是 >= 11 -> 已是目标状态
+          # 其它任何失配一律中止, 不再静默吞掉。
           patch -p1 -F 3 < 001-lz4.patch || true
           patch -p1 -F 3 < 002-zstd.patch || true
+          ALLOW_REJ="fs/f2fs/Makefile.rej fs/f2fs/compress.c.rej lib/zstd/common/portability_macros.h.rej"
+          REJ_BAD=0
+          for rej in $(find . -name '*.rej'); do
+            r="${rej#./}"
+            case " $ALLOW_REJ " in
+              *" $r "*) echo "已知无害失配(no-op, 无需处理): $r" ;;
+              *) echo "::error::出现未预期的补丁失配: $r"; cat "$rej"; REJ_BAD=1 ;;
+            esac
+          done
+          if [ "$REJ_BAD" = "1" ]; then
+            echo "::error::lz4/zstd 补丁出现未预期失配, 中止以免产出残缺内核"
+            exit 1
+          fi
+          if ! grep -q '__GNUC__ >= 11' lib/zstd/common/portability_macros.h; then
+            echo "::error::portability_macros.h 不在预期的 __GNUC__ >= 11 状态"
+            exit 1
+          fi
+          if grep -q 'lz4armv8' fs/f2fs/Makefile fs/f2fs/compress.c; then
+            echo "::error::f2fs 仍在引用 lz4armv8, 需要重做 f2fs 部分补丁"
+            exit 1
+          fi
+          echo "lz4/zstd 补丁应用完成(3 处已知无害失配已核对)"
 
       - name: 应用 lz4kd 补丁
         if: inputs.lz4kd_enable
@@ -780,6 +808,12 @@ jobs:
           echo "正在启用启用内核级基带保护支持…"
           cd kernel_workspace
           echo "CONFIG_BBG=y" >> ./common/arch/arm64/configs/gki_defconfig
+          # crDroid 的 .config 里显式写了 CONFIG_LSM(不含 baseband_guard), 会覆盖
+          # security/Kconfig 中 config LSM 的 default, 导致 baseband-guard 的 Makefile
+          # 检查 CONFIG_LSM 时报 "Please follow Baseband-guard's README.md"。
+          # 这里直接把 baseband_guard 追加到 CONFIG_LSM 末尾(LSM 初始化顺序: 放最后)。
+          sed -i '/^CONFIG_LSM=/d' ./common/arch/arm64/configs/gki_defconfig
+          echo 'CONFIG_LSM="landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,ipe,bpf,baseband_guard"' >> ./common/arch/arm64/configs/gki_defconfig
           cd ./common
           curl -sSL https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
           sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
@@ -793,7 +827,7 @@ jobs:
             for f in ./common/scripts/setlocalversion; do
               sed -i "\$s|echo \"\\\$res\"|echo \"-${{ github.event.inputs.kernel_suffix }}\"|" "$f"
             done
-            sudo sed -i 's/-4k/-${{ github.event.inputs.KERNEL_SUFFIX }}/g' ./common/arch/arm64/configs/gki_defconfig
+            sudo sed -i 's/-4k/-${{ github.event.inputs.kernel_suffix }}/g' ./common/arch/arm64/configs/gki_defconfig
           else
             echo "当前内核版本后缀：${{ env.KERNEL_NAME }}"
             for f in ./common/scripts/setlocalversion; do
