@@ -32,6 +32,11 @@ on:
         required: false
         type: string
         default: '-android16-6-gf4c1a270b7b0-4k'
+      crdroid_config:
+        description: '是否改用 crDroid 官方内核 .config 当基线(保证与厂商 vendor_dlkm 模块的导出符号/类型哈希完全一致; 只有刷第三方 ROM 才需要; AnyKernel3 只换 boot, 模块仍用 ROM 自带的)'
+        required: true
+        type: boolean
+        default: 'true'
       susfs_enable:
         description: '是否开启susfs(用于增强隐藏环境挂载功能; 可能轻微增加耗电，上游更新导致不稳定时或不需要可关闭)'
         required: true
@@ -162,6 +167,7 @@ jobs:
           aria2c -s16 -x16 -k1M "https://github.com/aosp-mirror/kernel_common/archive/${ACK_SHA}.zip" -o common.zip &&
           unzip -q common.zip &&
           mv "kernel_common-${ACK_SHA}" common &&
+          cp ./common/arch/arm64/configs/gki_defconfig ./common/arch/arm64/configs/gki_defconfig.ack &&
           rm -rf common.zip &
           
           echo "正在克隆llvm-clang19工具链..." &&
@@ -814,6 +820,37 @@ jobs:
         run: |
           echo "正在补齐 crDroid 内核启用的 GKI 选项…"
           cd kernel_workspace
+          # ---- 用 crDroid 官方 .config 当基线（可选）----
+          # 说明: crDroid 的 .config 是"渲染后的完整配置", 含 GKI_HIDDEN_* 等隐藏项展开后的
+          # 全部 =y 符号集合; 直接拿它当 defconfig 输入, 才能让导出符号集/结构体类型哈希与
+          # 厂商 vendor_dlkm 里预编译模块所期待的完全一致。
+          # 做法: 先按"与 ACK 原始 defconfig 的差集"把本项目追加的配置行提取出来, 换成
+          # crDroid 基线后再把这些行原样回放(追加在末尾 → 后写覆盖, 保证 SUSFS/KSU/NoMount/
+          # LZ4KD/P0 等改动不被冲掉)。
+          if [[ "${{ github.event.inputs.crdroid_config }}" == "true" ]]; then
+            CRD_URL="https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/crdroid_6.12.81.config"
+            if wget -q "$CRD_URL" -O ./common/arch/arm64/configs/crdroid_6.12.81.config; then
+              ACK_CFG=./common/arch/arm64/configs/gki_defconfig
+              ACK_BAK=./common/arch/arm64/configs/gki_defconfig.ack
+              if [[ -f "$ACK_BAK" ]]; then
+                grep -vxF -f "$ACK_BAK" "$ACK_CFG" > ./extra_defconfig.cfg || true
+                cp -f ./common/arch/arm64/configs/crdroid_6.12.81.config "$ACK_CFG"
+                cat ./extra_defconfig.cfg >> "$ACK_CFG"
+                echo "已换成 crDroid .config 基线; 本项目追加的 $(wc -l < ./extra_defconfig.cfg) 行配置已回放"
+              else
+                echo "::warning::没找到 ACK 原始 defconfig 快照, 跳过基线切换"
+              fi
+            else
+              echo "::warning::没取到 crDroid .config, 退化为只补 GKI 选项"
+            fi
+            # 两个必须压掉的选项: TRIM_UNUSED_KSYMS 需要 Kleaf 生成的 abi_symbollist.raw(make 构建里没有,
+            # 且裁剪导出符号会直接毁掉厂商模块加载); MODULE_SIG_ALL/PROTECT 会把本地产出的模块也强制签名。
+            echo "# CONFIG_TRIM_UNUSED_KSYMS is not set" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "# CONFIG_MODULE_SIG_ALL is not set" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "# CONFIG_MODULE_SIG_PROTECT is not set" >> ./common/arch/arm64/configs/gki_defconfig
+          else
+            echo "未启用 crDroid 配置基线, 只补 GKI 选项"
+          fi
           for opt in \
             CONFIG_GKI_DYNAMIC_TASK_STRUCT_SIZE=y \
             CONFIG_GKI_HACKS_TO_FIX=y \
@@ -1093,6 +1130,17 @@ jobs:
         with:
           path: ${{ github.workspace }}/kernel_workspace/AnyKernel*.zip
           archive: false
+
+      - name: 上传构建配置与符号表
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-config
+          path: |
+            ${{ github.workspace }}/kernel_workspace/common/out/.config
+            ${{ github.workspace }}/kernel_workspace/common/out/vmlinux.symvers
+          if-no-files-found: ignore
 
   release:
     needs: build
