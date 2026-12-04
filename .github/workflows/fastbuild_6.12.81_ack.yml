@@ -897,6 +897,11 @@ jobs:
             # 且裁剪导出符号会直接毁掉厂商模块加载); MODULE_SIG_ALL/PROTECT 会把本地产出的模块也强制签名。
             echo "# CONFIG_TRIM_UNUSED_KSYMS is not set" >> ./common/arch/arm64/configs/gki_defconfig
             echo "# CONFIG_MODULE_SIG_ALL is not set" >> ./common/arch/arm64/configs/gki_defconfig
+            # MODULE_SIG_PROTECT 是 def_bool y(depends on MODULE_SIG_PROTECT_LIST != "") 的无提示符号,
+            # 写 "is not set" 关不掉; 而且 crDroid 的 LIST 指向 protected_module_names_list,
+            # 那个文件只在 crDroid 自己的树里 -> 纯 ACK 上 modpost 会报 "No rule to make target"。
+            # 唯一可靠的做法是把 LIST 清空。
+            echo 'CONFIG_MODULE_SIG_PROTECT_LIST=""' >> ./common/arch/arm64/configs/gki_defconfig
             echo "# CONFIG_MODULE_SIG_PROTECT is not set" >> ./common/arch/arm64/configs/gki_defconfig
           else
             echo "未启用 crDroid 配置基线, 只补 GKI 选项"
