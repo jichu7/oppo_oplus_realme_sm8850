@@ -168,11 +168,21 @@ jobs:
           mv "android_kernel_qcom_sm8850-lineage-24.0" los_src &&
           ACK_SHA="$(sed -n '1p' los_src/android/ACK_SHA | tr -d '[:space:]')" &&
           echo "LineageOS 树声明的 ACK 提交: ${ACK_SHA}" &&
-          rm -rf los_src &&
           aria2c -s16 -x16 -k1M "https://github.com/aosp-mirror/kernel_common/archive/${ACK_SHA}.zip" -o common.zip &&
           unzip -q common.zip &&
           mv "kernel_common-${ACK_SHA}" common &&
           cp ./common/arch/arm64/configs/gki_defconfig ./common/arch/arm64/configs/gki_defconfig.ack &&
+          echo "LA_OVERLAY: 把 LA/OPPO 树的核心目录覆盖到 ACK 树上..." &&
+          RSYNC_X="--exclude=Makefile --exclude=Kbuild --exclude=Kconfig --exclude=Kconfig.* --exclude=modules.bzl --exclude=BUILD.bazel --exclude=*.bzl --exclude=configs" &&
+          for d in include mm kernel lib init security block arch/arm64; do
+            [ -d "los_src/$d" ] || continue
+            rsync -a $RSYNC_X "los_src/$d/" "common/$d/"
+            echo "  LA_OVERLAY 覆盖: $d"
+          done &&
+          if [ -f common/drivers/staging/android/Kconfig ]; then echo "LA_OVERLAY ASHMEM: 有"; else echo "LA_OVERLAY ASHMEM: 无"; fi
+          if grep -q "ARM64_ERRATUM_4118414" common/arch/arm64/Kconfig; then echo "LA_OVERLAY 4118414: 有"; else echo "LA_OVERLAY 4118414: 无"; fi
+          echo "LA_OVERLAY 覆盖完成" &&
+          rm -rf los_src &&
           rm -rf common.zip &
           
           echo "正在克隆llvm-clang19工具链..." &&
@@ -978,7 +988,8 @@ jobs:
           echo "=== 关键 ABI 配置一致性校验(防符号 CRC 失配) ==="
           MISMATCH=0
           if [ -f "$BASE" ]; then
-            for K in MEMCG MEMCG_V1 MEMCG_SWAP CGROUPS SLAB_BUCKETS MEM_ALLOC_PROFILING MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT CODE_TAGGING RANDOM_KMALLOC_CACHES KASAN KASAN_HW_TAGS KASAN_GENERIC KASAN_SW_TAGS KUNIT LIVEPATCH JUMP_LABEL TRACEPOINTS TRACING EVENT_TRACING FTRACE FUNCTION_TRACER DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES KPROBES CONSTRUCTORS PRINTK_INDEX MITIGATION_ITS FUNCTION_ERROR_INJECTION DYNAMIC_DEBUG_CORE ARCH_USES_CFI_TRAPS STACKTRACE_BUILD_ID GENERIC_BUG KALLSYMS KALLSYMS_ALL MODULE_UNLOAD MODULE_SIG MODULE_SIG_ALL MODULE_SIG_PROTECT MODULE_SIG_PROTECT_LIST TRIM_UNUSED_KSYMS SLUB SLAB PAGE_EXTENSION ZONE_DMA ZONE_DMA32 DEBUG_LOCK_ALLOC LOCKDEP PROVE_LOCKING TRACE_IRQFLAGS MODVERSIONS CFI_CLANG SHADOW_CALL_STACK DEBUG_INFO DEBUG_INFO_DWARF5 BPF_EVENTS TREE_SRCU SMP SYSFS; do
+            # 下面这些是有意改的(与结构体布局无关), 已从比对名单移除: MODULE_SIG_ALL/MODULE_SIG_PROTECT/MODULE_SIG_PROTECT_LIST/TRIM_UNUSED_KSYMS
+            for K in MEMCG MEMCG_V1 MEMCG_SWAP CGROUPS SLAB_BUCKETS MEM_ALLOC_PROFILING MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT CODE_TAGGING RANDOM_KMALLOC_CACHES KASAN KASAN_HW_TAGS KASAN_GENERIC KASAN_SW_TAGS KUNIT LIVEPATCH JUMP_LABEL TRACEPOINTS TRACING EVENT_TRACING FTRACE FUNCTION_TRACER DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES KPROBES CONSTRUCTORS PRINTK_INDEX MITIGATION_ITS FUNCTION_ERROR_INJECTION DYNAMIC_DEBUG_CORE ARCH_USES_CFI_TRAPS STACKTRACE_BUILD_ID GENERIC_BUG KALLSYMS KALLSYMS_ALL MODULE_UNLOAD MODULE_SIG SLUB SLAB PAGE_EXTENSION ZONE_DMA ZONE_DMA32 DEBUG_LOCK_ALLOC LOCKDEP PROVE_LOCKING TRACE_IRQFLAGS MODVERSIONS CFI_CLANG SHADOW_CALL_STACK DEBUG_INFO DEBUG_INFO_DWARF5 BPF_EVENTS TREE_SRCU SMP SYSFS; do
               WANT=$(grep -E "^(# )?CONFIG_${K}(=| is not set)" "$BASE" | head -n 1)
               GOT=$(grep -E "^(# )?CONFIG_${K}(=| is not set)" out/.config | head -n 1)
               if [ "$WANT" != "$GOT" ]; then
