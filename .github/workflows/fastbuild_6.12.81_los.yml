@@ -833,8 +833,22 @@ jobs:
           # crDroid 基线后再把这些行原样回放(追加在末尾 → 后写覆盖, 保证 SUSFS/KSU/NoMount/
           # LZ4KD/P0 等改动不被冲掉)。
           if [[ "${{ github.event.inputs.crdroid_config }}" == "true" ]]; then
-            CRD_URL="https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/crdroid_6.12.81.config"
-            if wget -q "$CRD_URL" -O ./common/arch/arm64/configs/crdroid_6.12.81.config; then
+            CRD_PATH="other_patch/crdroid_6.12.81.config"
+            CRD_OUT=./common/arch/arm64/configs/crdroid_6.12.81.config
+            CRD_OK=0
+            for CRD_URL in \
+              "https://github.com/$GITHUB_REPOSITORY/raw/$GITHUB_SHA/$CRD_PATH" \
+              "https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/$CRD_PATH" \
+              "https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/main/$CRD_PATH" \
+              "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/$CRD_PATH" ; do
+              rm -f "$CRD_OUT"
+              if wget -q "$CRD_URL" -O "$CRD_OUT" && grep -q "Kernel Configuration" "$CRD_OUT" && [ "$(wc -l < "$CRD_OUT")" -gt 3000 ]; then
+                echo "已取到 crDroid .config: $CRD_URL ($(wc -l < "$CRD_OUT") 行)"
+                CRD_OK=1
+                break
+              fi
+            done
+            if [ "$CRD_OK" = "1" ]; then
               ACK_CFG=./common/arch/arm64/configs/gki_defconfig
               ACK_BAK=./common/arch/arm64/configs/gki_defconfig.ack
               if [[ -f "$ACK_BAK" ]]; then
@@ -846,7 +860,9 @@ jobs:
                 echo "::warning::没找到 ACK 原始 defconfig 快照, 跳过基线切换"
               fi
             else
-              echo "::warning::没取到 crDroid .config, 退化为只补 GKI 选项"
+              echo "::error::取不到 $CRD_PATH —— 请确认该文件已推送到仓库(路径 other_patch/crdroid_6.12.81.config)。"
+              echo "::error::没有它产出的内核缺少 1513 个 crDroid 启用的配置项, 刷进 crDroid 必卡 logo, 本次已中止。"
+              exit 1
             fi
             # 两个必须压掉的选项: TRIM_UNUSED_KSYMS 需要 Kleaf 生成的 abi_symbollist.raw(make 构建里没有,
             # 且裁剪导出符号会直接毁掉厂商模块加载); MODULE_SIG_ALL/PROTECT 会把本地产出的模块也强制签名。
