@@ -173,7 +173,7 @@ jobs:
           mv "kernel_common-${ACK_SHA}" common &&
           cp ./common/arch/arm64/configs/gki_defconfig ./common/arch/arm64/configs/gki_defconfig.ack &&
           echo "LA_OVERLAY: 把 LA/OPPO 树的核心目录覆盖到 ACK 树上..." &&
-          RSYNC_X="--exclude=Makefile --exclude=Kbuild --exclude=Kconfig --exclude=Kconfig.* --exclude=modules.bzl --exclude=BUILD.bazel --exclude=*.bzl --exclude=configs --exclude=kvm" &&
+          RSYNC_X="--exclude=Makefile --exclude=Kbuild --exclude=Kconfig --exclude=Kconfig.* --exclude=modules.bzl --exclude=BUILD.bazel --exclude=*.bzl --exclude=configs --exclude=kvm --exclude=arm_ffa.h" &&
           for d in include mm kernel lib init security block arch/arm64; do
             [ -d "los_src/$d" ] || continue
             rsync -a $RSYNC_X "los_src/$d/" "common/$d/"
@@ -968,6 +968,13 @@ jobs:
             exit 1
           fi
           cp -f out/.config ../config.txt
+          if [ -f ./out/vmlinux.symvers ]; then
+            ML=$(grep -m1 -P '\tmodule_layout$' ./out/vmlinux.symvers | awk -F'\t' '{print $1}' || true)
+            echo "SYMVERS module_layout CRC: ${ML:-unknown} (期望 0x797f2b3e)"
+            if [ "$ML" = "0x797f2b3e" ]; then echo "CRC_CHECK: 与 crDroid 内核一致"; else echo "CRC_CHECK: 不一致, 仍会黑屏"; fi
+          else
+            echo "CRC_CHECK: 没有 vmlinux.symvers(编译未完成)"
+          fi
           echo "已导出配置: kernel_workspace/config.txt ($(wc -l < out/.config) 行)"
           echo "=== 关键配置项(渲染结果) ==="
           grep -E '^(# )?CONFIG_(MEMCG_V1|MEMCG|CGROUP[S]?|BLK_CGROUP[A-Z_]*|MEM_ALLOC_PROFILING[A-Z_]*|CODE_TAGGING|SLAB_BUCKETS|RANDOM_KMALLOC_CACHES|KASAN[A-Z_]*|KMSAN|KUNIT|LIVEPATCH|JUMP_LABEL|TRACEPOINTS|DEBUG_INFO_BTF[A-Z_]*|KPROBES|CONSTRUCTORS|PRINTK_INDEX|MITIGATION_ITS|FUNCTION_ERROR_INJECTION|DYNAMIC_DEBUG_CORE|ARCH_USES_CFI_TRAPS|STACKTRACE_BUILD_ID|GENERIC_BUG|KALLSYMS[A-Z_]*|MODULE_UNLOAD|MODULE_SIG[A-Z_]*|TRIM_UNUSED_KSYMS|UNUSED_KSYMS_WHITELIST|SLUB|SLAB|SLAB_MERGE_DEFAULT|PAGE_EXTENSION|MEMCG_SWAP|ZONE_DMA|ZONE_DMA32|ZSMALLOC|ZRAM|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|TRACE_IRQFLAGS|UBSAN[A-Z_]*|INIT_ON_ALLOC_DEFAULT_ON|MODVERSIONS|CFI_CLANG|SHADOW_CALL_STACK|DEBUG_INFO[A-Z_]*|TRACING|EVENT_TRACING|FTRACE[A-Z_]*)($|=| is not set)' \
