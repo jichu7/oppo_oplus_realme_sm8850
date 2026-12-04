@@ -173,7 +173,7 @@ jobs:
           mv "kernel_common-${ACK_SHA}" common &&
           cp ./common/arch/arm64/configs/gki_defconfig ./common/arch/arm64/configs/gki_defconfig.ack &&
           echo "LA_OVERLAY: 把 LA/OPPO 树的核心目录覆盖到 ACK 树上..." &&
-          RSYNC_X="--exclude=Makefile --exclude=Kbuild --exclude=Kconfig --exclude=Kconfig.* --exclude=modules.bzl --exclude=BUILD.bazel --exclude=*.bzl --exclude=configs" &&
+          RSYNC_X="--exclude=Makefile --exclude=Kbuild --exclude=Kconfig --exclude=Kconfig.* --exclude=modules.bzl --exclude=BUILD.bazel --exclude=*.bzl --exclude=configs --exclude=kvm" &&
           for d in include mm kernel lib init security block arch/arm64; do
             [ -d "los_src/$d" ] || continue
             rsync -a $RSYNC_X "los_src/$d/" "common/$d/"
@@ -181,7 +181,7 @@ jobs:
           done &&
           if [ -f common/drivers/staging/android/Kconfig ]; then echo "LA_OVERLAY ASHMEM: 有"; else echo "LA_OVERLAY ASHMEM: 无"; fi
           if grep -q "ARM64_ERRATUM_4118414" common/arch/arm64/Kconfig; then echo "LA_OVERLAY 4118414: 有"; else echo "LA_OVERLAY 4118414: 无"; fi
-          echo "LA_OVERLAY 覆盖完成" &&
+          echo "LA_OVERLAY 覆盖完成(kvm 已排除: LA 树的 nvhe 代码依赖新版 arm_ffa 定义, ACK 6.12.81 没有)" &&
           rm -rf los_src &&
           rm -rf common.zip &
           
