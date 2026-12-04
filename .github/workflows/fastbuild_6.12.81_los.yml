@@ -945,6 +945,53 @@ jobs:
           done
           echo "GKI 选项对齐完成"
 
+      - name: 配置自检(与 crDroid 基线 diff, 不编译)
+        run: |
+          WORKDIR="$(pwd)"
+          export PATH="$WORKDIR/kernel_workspace/clang19/bin:$WORKDIR/kernel_workspace/build-tools/bin:$PATH"
+          cd kernel_workspace/common
+          echo "正在渲染 gki_defconfig(只跑配置阶段)…"
+          make -s LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+               CC="clang" LD="ld.lld" OBJCOPY="llvm-objcopy" O=out gki_defconfig
+          if [ ! -f out/.config ]; then
+            echo "::error::没有生成 out/.config"
+            exit 1
+          fi
+          cp -f out/.config ../config.txt
+          echo "已导出配置: kernel_workspace/config.txt ($(wc -l < out/.config) 行)"
+          echo "=== 关键配置项(渲染结果) ==="
+          grep -E '^(# )?CONFIG_(MEMCG_V1|MEMCG|CGROUP[S]?|BLK_CGROUP[A-Z_]*|MEM_ALLOC_PROFILING[A-Z_]*|CODE_TAGGING|SLAB_BUCKETS|RANDOM_KMALLOC_CACHES|KASAN[A-Z_]*|KMSAN|KUNIT|LIVEPATCH|JUMP_LABEL|TRACEPOINTS|DEBUG_INFO_BTF[A-Z_]*|KPROBES|CONSTRUCTORS|PRINTK_INDEX|MITIGATION_ITS|FUNCTION_ERROR_INJECTION|DYNAMIC_DEBUG_CORE|ARCH_USES_CFI_TRAPS|STACKTRACE_BUILD_ID|GENERIC_BUG|KALLSYMS[A-Z_]*|MODULE_UNLOAD|MODULE_SIG[A-Z_]*|TRIM_UNUSED_KSYMS|UNUSED_KSYMS_WHITELIST|SLUB|SLAB|SLAB_MERGE_DEFAULT|PAGE_EXTENSION|MEMCG_SWAP|ZONE_DMA|ZONE_DMA32|ZSMALLOC|ZRAM|DEBUG_LOCK_ALLOC|LOCKDEP|PROVE_LOCKING|TRACE_IRQFLAGS|UBSAN[A-Z_]*|INIT_ON_ALLOC_DEFAULT_ON|MODVERSIONS|CFI_CLANG|SHADOW_CALL_STACK|DEBUG_INFO[A-Z_]*|TRACING|EVENT_TRACING|FTRACE[A-Z_]*)($|=| is not set)' \
+            out/.config | sort || true
+          BASE=arch/arm64/configs/crdroid_6.12.81.config
+          if [ -f "$BASE" ]; then
+            diff "$BASE" out/.config > ../cfgdiff.txt || true
+            echo "=== 与 crDroid 基线的差异行数: $(grep -c '^[<>]' ../cfgdiff.txt || true) ==="
+            echo "--- 基线有、我们渲染缺失或不同(前 300 行) ---"
+            grep '^<' ../cfgdiff.txt | head -n 300 || true
+            echo "--- 我们有、基线没有(前 120 行) ---"
+            grep '^>' ../cfgdiff.txt | head -n 120 || true
+            echo "(完整 diff 已写入 kernel_workspace/cfgdiff.txt, 会随 artifact 上传)"
+          else
+            echo "::warning::未找到 crDroid 基线文件, 跳过 diff"
+          fi
+
+          echo "=== 关键 ABI 配置一致性校验(防符号 CRC 失配) ==="
+          MISMATCH=0
+          if [ -f "$BASE" ]; then
+            for K in MEMCG MEMCG_V1 MEMCG_SWAP CGROUPS SLAB_BUCKETS MEM_ALLOC_PROFILING MEM_ALLOC_PROFILING_ENABLED_BY_DEFAULT CODE_TAGGING RANDOM_KMALLOC_CACHES KASAN KASAN_HW_TAGS KASAN_GENERIC KASAN_SW_TAGS KUNIT LIVEPATCH JUMP_LABEL TRACEPOINTS TRACING EVENT_TRACING FTRACE FUNCTION_TRACER DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES KPROBES CONSTRUCTORS PRINTK_INDEX MITIGATION_ITS FUNCTION_ERROR_INJECTION DYNAMIC_DEBUG_CORE ARCH_USES_CFI_TRAPS STACKTRACE_BUILD_ID GENERIC_BUG KALLSYMS KALLSYMS_ALL MODULE_UNLOAD MODULE_SIG MODULE_SIG_ALL MODULE_SIG_PROTECT MODULE_SIG_PROTECT_LIST TRIM_UNUSED_KSYMS SLUB SLAB PAGE_EXTENSION ZONE_DMA ZONE_DMA32 DEBUG_LOCK_ALLOC LOCKDEP PROVE_LOCKING TRACE_IRQFLAGS MODVERSIONS CFI_CLANG SHADOW_CALL_STACK DEBUG_INFO DEBUG_INFO_DWARF5 BPF_EVENTS TREE_SRCU SMP SYSFS; do
+              WANT=$(grep -E "^(# )?CONFIG_${K}(=| is not set)" "$BASE" | head -n 1)
+              GOT=$(grep -E "^(# )?CONFIG_${K}(=| is not set)" out/.config | head -n 1)
+              if [ "$WANT" != "$GOT" ]; then
+                echo "::error::ABI 配置不一致 CONFIG_${K}: 基线[$WANT] 我们[$GOT]"
+                MISMATCH=1
+              fi
+            done
+            if [ "$MISMATCH" = "1" ]; then
+              echo "::error::以上配置与 crDroid 基线不一致, 会导致符号 CRC 失配(刷入黑屏), 已在配置阶段中止(未浪费编译时间)。"
+              exit 1
+            fi
+            echo "ABI 关键项与基线完全一致"
+          fi
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"
@@ -1022,8 +1069,8 @@ jobs:
           COMMON_REAL_PATH=$(pwd -P)
           ROOT_REAL_PATH=$(dirname "$COMMON_REAL_PATH")
           KCFLAGS+=" -fdebug-prefix-map=$ROOT_REAL_PATH=."
-          # 不能给 Rust 的 .bc 编译传 -fmacro-prefix-map: rust/Makefile 的 link_helper 分支会用
-          # clang -c 编译 .m.bc, clang 判定该参数未使用并因 -Werror 直接报错
+          # 注意: 不能给 Rust 的 .bc 编译传 -fmacro-prefix-map —— rust/Makefile 的 link_helper 分支
+          # 会用 clang -c 直接编译 kernel.m.bc, clang 判定该参数未使用并因 -Werror 直接报错
           KCFLAGS+=" -ffile-prefix-map=$ROOT_REAL_PATH=."
           # 2. 声明Rust等工具（此处若不进行声明，内核编译前的Rust环境预检测脚本scripts/rust_is_available.sh会检测失败，导致内核无法正常开启Rust代码编译）
           export RUSTC="rustc"
@@ -1065,6 +1112,7 @@ jobs:
           echo "--- 编译后环境文件时间戳: ---"
           LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile
           echo "内核编译完成！"
+          cp -f ./out/vmlinux.symvers ../vmlinux.symvers 2>/dev/null || true
           if [[ -n "${{ github.event.inputs.localversion }}" ]]; then
             REL=$(make -s LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="clang" LD="ld.lld" OBJCOPY="llvm-objcopy" O=out kernelrelease)
             echo "校验内核版本串: $REL"
@@ -1197,7 +1245,11 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: build-config
+          include-hidden-files: true
           path: |
+            ${{ github.workspace }}/kernel_workspace/config.txt
+            ${{ github.workspace }}/kernel_workspace/cfgdiff.txt
+            ${{ github.workspace }}/kernel_workspace/vmlinux.symvers
             ${{ github.workspace }}/kernel_workspace/common/out/.config
             ${{ github.workspace }}/kernel_workspace/common/out/vmlinux.symvers
           if-no-files-found: ignore
